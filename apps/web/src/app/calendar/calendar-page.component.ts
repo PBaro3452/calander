@@ -1,7 +1,11 @@
 // Trang Calendar chính — lắp ráp header, sidebar (nút "+ Tạo" + mini calendar + danh sách
 // lịch), và khu vực view chính (chuyển đổi Ngày/Tuần/Tháng/Năm theo state.viewMode()).
+//
+// Cập nhật so với bản Giai đoạn 1: thêm hiển thị email người dùng đang đăng nhập
+// và nút "Đăng xuất" ở góc phải header (dùng SupabaseService từ tính năng Auth).
 
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { Router } from '@angular/router';
 import { CalendarStateService } from './calendar-state.service';
 import { MiniCalendarComponent } from './mini-calendar.component';
 import { TimeGridViewComponent } from './time-grid-view.component';
@@ -11,6 +15,7 @@ import { EventFormModalComponent } from './event-form-modal.component';
 import { EventDetailPopoverComponent } from './event-detail-popover.component';
 import { CalendarEvent, EventKind, ViewMode } from './calendar.types';
 import { MONTH_LABELS, addDays, startOfWeek } from './date-utils';
+import { SupabaseService } from '../auth/supabase.service';
 
 @Component({
   selector: 'app-calendar-page',
@@ -45,7 +50,7 @@ import { MONTH_LABELS, addDays, startOfWeek } from './date-utils';
 
         <h1 class="text-xl text-gray-800">{{ headerLabel() }}</h1>
 
-        <div class="ml-auto flex items-center gap-2">
+        <div class="ml-auto flex items-center gap-3">
           <select
             class="rounded border border-gray-300 px-2 py-1.5 text-sm"
             [value]="state.viewMode()"
@@ -56,6 +61,13 @@ import { MONTH_LABELS, addDays, startOfWeek } from './date-utils';
             <option value="month">Tháng</option>
             <option value="year">Năm</option>
           </select>
+
+          @if (supabase.user(); as user) {
+            <span class="text-sm text-gray-500">{{ user.email }}</span>
+          }
+          <button type="button" (click)="logout()" class="rounded border border-gray-300 px-3 py-1.5 text-sm hover:bg-gray-50">
+            Đăng xuất
+          </button>
         </div>
       </header>
 
@@ -143,6 +155,8 @@ import { MONTH_LABELS, addDays, startOfWeek } from './date-utils';
 })
 export class CalendarPageComponent {
   protected readonly state = inject(CalendarStateService);
+  protected readonly supabase = inject(SupabaseService);
+  private readonly router = inject(Router);
   protected readonly createMenuOpen = signal(false);
 
   weekDates = computed(() => {
@@ -184,5 +198,10 @@ export class CalendarPageComponent {
   openCreate(kind: EventKind): void {
     this.createMenuOpen.set(false);
     this.state.openCreateForm(kind, this.state.viewedDate());
+  }
+
+  async logout(): Promise<void> {
+    await this.supabase.signOut();
+    this.router.navigateByUrl('/login');
   }
 }
