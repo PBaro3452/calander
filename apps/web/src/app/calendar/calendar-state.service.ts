@@ -1,57 +1,61 @@
 // Service quản lý toàn bộ state của tính năng Calendar bằng Angular Signals.
-// Đây là "nguồn sự thật" duy nhất — mọi component (mini calendar, các view,
-// modal tạo/sửa, popover chi tiết) đều đọc/ghi qua service này, không tự giữ state riêng.
 //
-// GIAI ĐOẠN 2 (khi nối backend thật): thay nội dung các phương thức
-// saveEvent / deleteEvent / findConflicts bằng lời gọi HTTP tới NestJS,
-// và có thể chuyển `events` thành kết quả của một resource/HttpResource
-// thay vì signal thuần load từ mock-events.ts.
+// CẬP NHẬT SO VỚI GIAI ĐOẠN 1: `events` giờ được tải từ NestJS API thật (qua
+// EventsApiService) thay vì dữ liệu mẫu cố định. saveEvent/deleteEvent giờ là
+// các thao tác BẤT ĐỒNG BỘ (gọi HTTP), nhưng interface bên ngoài (component gọi
+// state.saveEvent(...)) không đổi — component không cần sửa gì thêm.
 
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { CalendarEvent, EventKind, ViewMode } from './calendar.types';
 import { addDays, addMonths, addYears, startOfDay } from './date-utils';
-import { MOCK_EVENTS } from './mock-events';
-
-let localIdCounter = 1;
+import { EventsApiService } from './events-api.service';
 
 @Injectable({ providedIn: 'root' })
 export class CalendarStateService {
-  /** Toàn bộ sự kiện đang có. Tạm thời lưu trong bộ nhớ trình duyệt (mất khi F5). */
-  readonly events = signal<CalendarEvent[]>(MOCK_EVENTS);
+  private readonly api = inject(EventsApiService);
 
-  /** Chế độ xem hiện tại: ngày / tuần / tháng / năm */
+  readonly events = signal<CalendarEvent[]>([]);
+  readonly isLoading = signal(false);
+  readonly loadError = signal<string | null>(null);
+
   readonly viewMode = signal<ViewMode>('week');
-
-  /** Ngày mà người dùng đang "đứng" để xem — mọi view đều tính toán dựa trên ngày này */
   readonly viewedDate = signal<Date>(startOfDay(new Date()));
-
-  /** id sự kiện đang mở popover chi tiết (null = không có popover nào đang mở) */
   readonly selectedEventId = signal<string | null>(null);
-
-  /** Modal tạo/sửa sự kiện đang mở hay không */
   readonly isFormOpen = signal(false);
-  /** id sự kiện đang sửa (null = đang tạo mới) */
   readonly editingEventId = signal<string | null>(null);
   readonly formInitialKind = signal<EventKind>('event');
   readonly formInitialStart = signal<Date>(new Date());
+  /** Tiêu đề các sự kiện bị trùng lịch — server xác nhận SAU khi lưu thành công, hiện cảnh báo cho người dùng */
+  readonly lastSavedConflicts = signal<string[]>([]);
 
   private readonly today = new Date();
 
-  readonly selectedEvent = computed(
-    () => this.events().find((e) => e.id === this.selectedEventId()) ?? null,
-  );
+  readonly selectedEvent = computed(() => this.events().find((e) => e.id === this.selectedEventId()) ?? null);
+  readonly editingEvent = computed(() => this.events().find((e) => e.id === this.editingEventId()) ?? null);
 
-  readonly editingEvent = computed(
-    () => this.events().find((e) => e.id === this.editingEventId()) ?? null,
-  );
+  constructor() {
+    this.reload();
+  }
+
+  /** Gọi lại API lấy danh sách sự kiện mới nhất — dùng lúc khởi động và có thể gọi lại thủ công nếu cần */
+  reload(): void {
+    this.isLoading.set(true);
+    this.loadError.set(null);
+    this.api.list().subscribe({
+      next: (events) => {
+        this.events.set(events);
+        this.isLoading.set(false);
+      },
+      error: () => {
+        this.loadError.set('Không tải được danh sách sự kiện. Kiểm tra lại NestJS server đã chạy và đã đăng nhập chưa.');
+        this.isLoading.set(false);
+      },
+    });
+  }
 
   isToday(d: Date): boolean {
     const t = this.today;
-    return (
-      d.getFullYear() === t.getFullYear() &&
-      d.getMonth() === t.getMonth() &&
-      d.getDate() === t.getDate()
-    );
+    return d.getFullYear() === t.getFullYear() && d.getMonth() === t.getMonth() && d.getDate() === t.getDate();
   }
 
   goToday(): void {
@@ -88,7 +92,6 @@ export class CalendarStateService {
     this.viewMode.set(mode);
   }
 
-  /** Người dùng bấm chọn 1 ngày cụ thể (từ mini calendar / month view / year view) */
   selectDate(d: Date, switchToDayView = false): void {
     this.viewedDate.set(startOfDay(d));
     if (switchToDayView) this.viewMode.set('day');
@@ -123,15 +126,7 @@ export class CalendarStateService {
     this.editingEventId.set(null);
   }
 
-  /**
-   * Cảnh báo trùng lịch: trả về các sự kiện (không phải "Việc cần làm", không phải "Cả ngày")
-   * có khoảng thời gian giao nhau với [start, end) đang xét.
-   *
-   * GIAI ĐOẠN 2: nên chạy lại kiểm tra này ở server (NestJS) ngay trước khi INSERT,
-   * vì dữ liệu ở client có thể cũ hơn dữ liệu thật trên server (người khác vừa thêm event).
-   * Bảng `events` đã có sẵn GIST index trên tstzrange(start_time, end_time) để việc
-   * này chạy nhanh ở phía Postgres.
-   */
+  /** Cảnh báo trùng lịch NGAY khi đang gõ trong modal (trước khi bấm Lưu) — tính ở client cho phản hồi tức thời */
   findConflicts(start: Date, end: Date, excludeId?: string): CalendarEvent[] {
     return this.events().filter((e) => {
       if (e.id === excludeId) return false;
@@ -141,19 +136,33 @@ export class CalendarStateService {
   }
 
   saveEvent(draft: Omit<CalendarEvent, 'id'> & { id?: string }): void {
-    if (draft.id) {
-      this.events.update((list) =>
-        list.map((e) => (e.id === draft.id ? ({ ...draft, id: draft.id } as CalendarEvent) : e)),
-      );
-    } else {
-      const newEvent: CalendarEvent = { ...draft, id: `local-${localIdCounter++}` };
-      this.events.update((list) => [...list, newEvent]);
-    }
-    this.closeForm();
+    const { id, ...rest } = draft;
+    const request$ = id ? this.api.update(id, rest) : this.api.create(rest);
+
+    request$.subscribe({
+      next: ({ event, conflictTitles }) => {
+        this.events.update((list) => {
+          const exists = list.some((e) => e.id === event.id);
+          return exists ? list.map((e) => (e.id === event.id ? event : e)) : [...list, event];
+        });
+        this.lastSavedConflicts.set(conflictTitles);
+        this.closeForm();
+      },
+      error: () => {
+        this.loadError.set('Lưu sự kiện thất bại. Thử lại sau.');
+      },
+    });
   }
 
   deleteEvent(id: string): void {
-    this.events.update((list) => list.filter((e) => e.id !== id));
-    this.selectedEventId.set(null);
+    this.api.delete(id).subscribe({
+      next: () => {
+        this.events.update((list) => list.filter((e) => e.id !== id));
+        this.selectedEventId.set(null);
+      },
+      error: () => {
+        this.loadError.set('Xóa sự kiện thất bại. Thử lại sau.');
+      },
+    });
   }
 }

@@ -1,5 +1,8 @@
 // Lưới thời gian (time grid) dùng chung cho cả view "Ngày" (1 cột) và "Tuần" (7 cột).
 // Gồm: header ngày, các dòng giờ 0h-23h, vạch đỏ biểu thị giờ hiện tại, và các block sự kiện.
+//
+// CẬP NHẬT: khi 2+ sự kiện trùng giờ nhau, thay vì đè hoàn toàn lên nhau, chúng được xếp
+// SONG SONG cạnh nhau (giống Google Calendar thật) — xem hàm layoutEventsForDay().
 
 import {
   AfterViewInit,
@@ -19,10 +22,80 @@ import { formatHourLabel, isSameDay, minutesSinceMidnight } from './date-utils';
 /** Chiều cao (px) tương ứng với 1 giờ trong lưới — dùng để tính vị trí sự kiện & vạch đỏ */
 const HOUR_HEIGHT = 56;
 
-interface PositionedEvent {
+interface LayoutedEvent {
   event: CalendarEvent;
   top: number;
   height: number;
+  /** % tính từ trái cột ngày */
+  left: number;
+  /** % chiều rộng, dùng chung với left để chia đều không gian cho các sự kiện trùng giờ */
+  width: number;
+}
+
+/**
+ * Xếp layout cho các sự kiện trong 1 ngày: nhóm các sự kiện trùng giờ (transitively overlapping)
+ * thành từng "cụm", trong mỗi cụm dùng thuật toán greedy interval scheduling để xếp vào các cột
+ * sao cho không có 2 sự kiện nào cùng cột bị chồng giờ — mỗi cụm chia đều chiều rộng theo số cột.
+ */
+function layoutEventsForDay(events: CalendarEvent[]): LayoutedEvent[] {
+  const sorted = [...events].sort(
+    (a, b) => a.start.getTime() - b.start.getTime() || a.end.getTime() - b.end.getTime(),
+  );
+
+  // Bước 1: gom thành các cụm sự kiện trùng giờ liên tiếp nhau
+  const clusters: CalendarEvent[][] = [];
+  let current: CalendarEvent[] = [];
+  let clusterEnd = -Infinity;
+
+  for (const e of sorted) {
+    if (current.length === 0 || e.start.getTime() < clusterEnd) {
+      current.push(e);
+      clusterEnd = Math.max(clusterEnd, e.end.getTime());
+    } else {
+      clusters.push(current);
+      current = [e];
+      clusterEnd = e.end.getTime();
+    }
+  }
+  if (current.length) clusters.push(current);
+
+  const result: LayoutedEvent[] = [];
+
+  for (const cluster of clusters) {
+    // Bước 2: trong mỗi cụm, xếp từng sự kiện vào cột đầu tiên còn trống (không bị chồng)
+    const columns: CalendarEvent[][] = [];
+    const columnOf = new Map<string, number>();
+
+    for (const e of cluster) {
+      let placed = false;
+      for (let c = 0; c < columns.length; c++) {
+        const lastInColumn = columns[c][columns[c].length - 1];
+        if (lastInColumn.end.getTime() <= e.start.getTime()) {
+          columns[c].push(e);
+          columnOf.set(e.id, c);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        columns.push([e]);
+        columnOf.set(e.id, columns.length - 1);
+      }
+    }
+
+    const totalColumns = columns.length;
+    for (const e of cluster) {
+      const colIndex = columnOf.get(e.id)!;
+      const top = (minutesSinceMidnight(e.start) / 60) * HOUR_HEIGHT;
+      const durationMin = Math.max(20, (e.end.getTime() - e.start.getTime()) / 60000);
+      const height = (durationMin / 60) * HOUR_HEIGHT;
+      const width = 100 / totalColumns;
+      const left = colIndex * width;
+      result.push({ event: e, top, height, left, width });
+    }
+  }
+
+  return result;
 }
 
 @Component({
@@ -82,14 +155,16 @@ interface PositionedEvent {
                 </div>
               }
 
-              <!-- Các sự kiện trong ngày này -->
+              <!-- Các sự kiện trong ngày này — sự kiện trùng giờ được xếp song song cạnh nhau -->
               @for (item of positionedEvents(date); track item.event.id) {
                 <button
                   type="button"
                   (click)="onEventClick(item.event, $event)"
-                  class="absolute left-0.5 right-0.5 z-10 overflow-hidden rounded-md px-2 py-1 text-left text-xs text-white shadow-sm"
+                  class="absolute z-10 overflow-hidden rounded-md border border-white px-2 py-1 text-left text-xs text-white shadow-sm"
                   [style.top.px]="item.top"
                   [style.height.px]="item.height"
+                  [style.left.%]="item.left"
+                  [style.width.%]="item.width"
                   [class]="colorClass(item.event.color)"
                 >
                   <span class="block truncate font-medium">{{ item.event.title || '(Không có tiêu đề)' }}</span>
@@ -123,11 +198,9 @@ export class TimeGridViewComponent implements AfterViewInit, OnDestroy {
   nowOffset = computed(() => (minutesSinceMidnight(this.nowSignal()) / 60) * HOUR_HEIGHT);
 
   ngAfterViewInit(): void {
-    // Tự cuộn tới khoảng 7 giờ sáng khi mở view, giống trải nghiệm Google Calendar
     const el = this.scrollAreaRef()?.nativeElement;
     if (el) el.scrollTop = 7 * HOUR_HEIGHT;
 
-    // Cập nhật lại vị trí vạch đỏ mỗi phút
     this.tickTimer = setInterval(() => this.nowSignal.set(new Date()), 60_000);
   }
 
@@ -143,14 +216,9 @@ export class TimeGridViewComponent implements AfterViewInit, OnDestroy {
     return ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'][d.getDay()];
   }
 
-  positionedEvents(date: Date): PositionedEvent[] {
-    return this.events()
-      .filter((e) => !e.isAllDay && isSameDay(e.start, date))
-      .map((e) => {
-        const top = (minutesSinceMidnight(e.start) / 60) * HOUR_HEIGHT;
-        const durationMin = Math.max(20, (e.end.getTime() - e.start.getTime()) / 60000);
-        return { event: e, top, height: (durationMin / 60) * HOUR_HEIGHT };
-      });
+  positionedEvents(date: Date): LayoutedEvent[] {
+    const eventsOnDate = this.events().filter((e) => !e.isAllDay && isSameDay(e.start, date));
+    return layoutEventsForDay(eventsOnDate);
   }
 
   formatRange(e: CalendarEvent): string {

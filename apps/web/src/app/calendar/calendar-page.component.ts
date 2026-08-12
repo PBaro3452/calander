@@ -1,8 +1,7 @@
-// Trang Calendar chính — lắp ráp header, sidebar (nút "+ Tạo" + mini calendar + danh sách
-// lịch), và khu vực view chính (chuyển đổi Ngày/Tuần/Tháng/Năm theo state.viewMode()).
+// Trang Calendar chính — lắp ráp header, sidebar, khu vực view chính.
 //
-// Cập nhật so với bản Giai đoạn 1: thêm hiển thị email người dùng đang đăng nhập
-// và nút "Đăng xuất" ở góc phải header (dùng SupabaseService từ tính năng Auth).
+// CẬP NHẬT SO VỚI BẢN TRƯỚC: thêm banner nhỏ hiển thị lỗi tải dữ liệu (loadError)
+// và cảnh báo trùng lịch do SERVER xác nhận sau khi lưu (lastSavedConflicts).
 
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
@@ -31,6 +30,23 @@ import { SupabaseService } from '../auth/supabase.service';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="flex h-screen flex-col bg-white text-gray-900">
+      @if (state.loadError(); as msg) {
+        <div class="flex items-center justify-between bg-red-50 px-4 py-2 text-sm text-red-700">
+          <span>⚠️ {{ msg }}</span>
+          <button type="button" (click)="state.reload()" class="rounded border border-red-300 px-2 py-0.5 hover:bg-red-100">
+            Thử lại
+          </button>
+        </div>
+      }
+      @if (state.lastSavedConflicts().length > 0) {
+        <div class="flex items-center justify-between bg-amber-50 px-4 py-2 text-sm text-amber-800">
+          <span>
+            ⚠️ Sự kiện vừa lưu bị trùng lịch với: {{ state.lastSavedConflicts().join(', ') }}
+          </span>
+          <button type="button" (click)="state.lastSavedConflicts.set([])" class="rounded px-2 py-0.5 hover:bg-amber-100">✕</button>
+        </div>
+      }
+
       <!-- Top bar -->
       <header class="flex items-center gap-4 border-b border-gray-200 px-4 py-2">
         <span class="text-lg font-medium text-gray-700">📅 Lịch</span>
@@ -49,6 +65,10 @@ import { SupabaseService } from '../auth/supabase.service';
         </div>
 
         <h1 class="text-xl text-gray-800">{{ headerLabel() }}</h1>
+
+        @if (state.isLoading()) {
+          <span class="text-xs text-gray-400">Đang tải...</span>
+        }
 
         <div class="ml-auto flex items-center gap-3">
           <select
